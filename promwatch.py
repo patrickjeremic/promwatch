@@ -10,6 +10,8 @@ import subprocess
 import urllib.parse
 import urllib.request
 import shutil
+import shlex
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "promwatch")
@@ -281,6 +283,13 @@ def run_loop(cfg: Dict[str, Any], base_url: str, interval: int, once: bool = Fal
             except Exception as e:
                 notify(f"promwatch: {name}", f"Error evaluating: {e}")
                 continue
+            status = "TRIGGERED" if trig else "ok"
+            print(f"{name}: {status}")
+            if comment:
+                print(f"  note: {comment}")
+            print(f"  expr: {expr}")
+            for ln in lines:
+                print(f"  -> {ln}")
             if trig:
                 a["last_triggered"] = now_iso()
                 if not acked:
@@ -308,6 +317,87 @@ def run_loop(cfg: Dict[str, Any], base_url: str, interval: int, once: bool = Fal
             one_iteration()
     except KeyboardInterrupt:
         print("Exiting on Ctrl-C")
+
+
+def choose_editor() -> Optional[List[str]]:
+    candidates: List[str] = []
+    vis = os.environ.get("VISUAL")
+    if vis:
+        candidates.append(vis)
+    edt = os.environ.get("EDITOR")
+    if edt:
+        candidates.append(edt)
+    candidates.extend(["nvim", "vim", "vi", "nano"])
+    for cand in candidates:
+        parts = shlex.split(cand)
+        if not parts:
+            continue
+        if shutil.which(parts[0]):
+            return parts
+    return None
+
+
+def edit_in_editor(initial: str) -> Tuple[int, Optional[str]]:
+    parts = choose_editor()
+    if not parts:
+        return 127, None
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".tmp", mode="w", encoding="utf-8") as tf:
+        path = tf.name
+        tf.write(initial)
+    try:
+        proc = subprocess.run(parts + [path])
+        code = proc.returncode
+        if code != 0:
+            return code, None
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return 0, f.read()
+        except Exception:
+            return 1, None
+    finally:
+        try:
+            os.unlink(path)
+        except Exception:
+            pass
+
+
+def edit_alert(cfg: Dict[str, Any], base_url: str, name: str, field: str, validate: bool) -> int:
+    alerts = cfg.get("alerts", {})
+    if name not in alerts:
+        print(f"alert '{name}' does not exist")
+        return 2
+    a = alerts[name]
+    key = "comment" if field == "comment" else "expr"
+    initial = a.get(key, "") or ""
+    code, new_text = edit_in_editor(initial)
+    if code != 0:
+        print(f"Editor exited with status {code}")
+        return code
+    if new_text is None:
+        print("No changes")
+        return 1
+    new_clean = new_text.rstrip("\n")
+    if key == "expr" and not new_clean.strip():
+        print("Expression cannot be empty")
+        return 2
+    if new_clean == initial:
+        print("No changes")
+        return 0
+    if key == "expr" and validate:
+        try:
+            resp = query_prometheus(base_url, new_clean)
+            if not isinstance(resp, dict) or resp.get("status") != "success":
+                et = resp.get("errorType") if isinstance(resp, dict) else None
+                em = resp.get("error") if isinstance(resp, dict) else None
+                print(f"Prometheus query failed: {et or ''} {em or ''}".strip())
+                return 2
+        except Exception as e:
+            print(f"Failed to validate expression against {base_url}: {e}")
+            return 2
+    a[key] = new_clean
+    save_config(cfg)
+    print(f"Updated alert '{name}' {key}")
+    return 0
 
 
 def daemonize_unix() -> None:
@@ -368,6 +458,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp_int = sub.add_parser("set-interval", help="Persist polling interval to config")
     sp_int.add_argument("seconds", type=int, help="Polling interval in seconds")
+
+    sp_edit = sub.add_parser("edit", help="Edit an alert's expression or description in your editor")
+    sp_edit.add_argument("name", help="Alert name to edit")
+    sp_edit.add_argument("--description", action="store_true", help="Edit description instead of expression")
+    sp_edit.add_argument("--no-validate", action="store_true", help="Skip Prometheus validation when editing expression")
 
     sub.add_parser("show-config", help="Show effective configuration")
 
@@ -439,6 +534,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         ack_alert(cfg, args.name, True)
         print(f"Acknowledged '{args.name}' (silenced until recovery)")
         return 0
+
+    if args.cmd == "edit":
+        field = "comment" if args.description else "expr"
+        validate = False if args.description else (not args.no_validate)
+        return edit_alert(cfg, base_url, args.name, field, validate)
 
     if args.cmd == "unack":
         ack_alert(cfg, args.name, False)
