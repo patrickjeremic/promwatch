@@ -25,27 +25,16 @@ Environment variables
 - PROMWATCH_PROMETHEUS_URL overrides the configured endpoint for a run.
 
 Systemd user service
-- Unit file: `~/.config/systemd/user/promwatch.service`
-```
-[Unit]
-Description=Promwatch - Prometheus alert watcher
-After=network-online.target
-Wants=network-online.target
+- One-liner: `python3 promwatch.py install-service`
 
-[Service]
-Type=simple
-ExecStart=%h/.local/bin/promwatch run
-Restart=on-failure
-Environment=PYTHONUNBUFFERED=1
-
-[Install]
-WantedBy=default.target
-```
+Manual way:
+ - Unit file path: `~/.config/systemd/user/promwatch.service`
+ - See the bundled unit file at systemd/promwatch.service
 
 Setup with systemd --user
 1. Place promwatch.py in `~/.local/bin/promwatch` and make it executable
    - `install -Dm755 promwatch.py ~/.local/bin/promwatch`
-2. Create the unit file above at `~/.config/systemd/user/promwatch.service`
+2. Create the unit file above at `~/.config/systemd/user/promwatch.service` (or use the install-service command)
 3. Reload user daemon: `systemctl --user daemon-reload`
 4. Enable: `systemctl --user enable --now promwatch.service`
 5. Check logs: `journalctl --user -u promwatch.service -f`
